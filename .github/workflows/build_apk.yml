@@ -18,15 +18,18 @@ jobs:
           channel: 'stable'
       - name: Generate Android scaffold if missing
         run: flutter create --platforms=android --org=com.coldchain --project-name=vaccine_coldchain_monitor .
-      - name: Ensure INTERNET permission in AndroidManifest.xml
+      - name: Set app name to VaxGuard and add INTERNET permission
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/android:label="[^"]*"/android:label="VaxGuard"/' "$MANIFEST"
           grep -q "android.permission.INTERNET" "$MANIFEST" || \
             sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
-      - name: Build release APK
+      - name: Generate VaxGuard launcher icon
         run: |
           flutter pub get
-          flutter build apk --release
+          dart run flutter_launcher_icons
+      - name: Build release APK
+        run: flutter build apk --release
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
