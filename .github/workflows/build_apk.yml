@@ -26,8 +26,6 @@ jobs:
             sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
       - name: Generate VaxGuard launcher icon
         run: |
-          python3 -m pip install --quiet pillow
-          python3 -c "from PIL import Image; Image.open('icon.png').convert('RGBA').resize((1024,1024)).save('icon.png', 'PNG')"
           flutter pub get
           dart run flutter_launcher_icons
       - name: Build release APK
