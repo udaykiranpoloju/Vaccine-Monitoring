@@ -26,6 +26,7 @@ jobs:
             sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
       - name: Generate VaxGuard launcher icon
         run: |
+          convert icon.png -resize 1024x1024 PNG32:icon.png
           flutter pub get
           dart run flutter_launcher_icons
       - name: Build release APK
