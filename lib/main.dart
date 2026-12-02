@@ -17,7 +17,7 @@ class VaccineMonitorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Cold-Chain Monitor',
+      title: 'VaxGuard',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -243,7 +243,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
             ),
             const SizedBox(width: 10),
             const Text(
-              'Cold-Chain Monitor',
+              'VaxGuard',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
           ],
