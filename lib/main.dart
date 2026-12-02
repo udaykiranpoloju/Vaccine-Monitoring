@@ -25,7 +25,7 @@ class VaccineMonitorApp extends StatelessWidget {
           secondary: Color(0xFF3B82F6),
           surface: Color(0xFF111827),
         ),
-        cardTheme: CardTheme(
+        cardTheme: CardThemeData(
           color: const Color(0xFF111827),
           elevation: 0,
           shape: RoundedRectangleBorder(
