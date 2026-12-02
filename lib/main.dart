@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 void main() {
   runApp(const VaccineMonitorApp());
@@ -58,6 +61,10 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
   Map<String, dynamic>? _state;
   String? _error;
   bool _sendingCmd = false;
+  bool _downloadingCsv = false;
+
+  // Tracks dismissed log entries so "Clear Log" works instantaneously
+  final Set<String> _clearedLogs = {};
 
   @override
   void initState() {
@@ -94,7 +101,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
         if (!mounted) return;
         setState(() => _error = 'HTTP ${res.statusCode}');
       }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _error = 'Connection error');
     }
@@ -126,6 +133,70 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
     } finally {
       if (mounted) setState(() => _sendingCmd = false);
     }
+  }
+
+  Future<void> _downloadCsvLocal() async {
+    setState(() => _downloadingCsv = true);
+    try {
+      final res = await http
+          .get(Uri.parse('$_baseUrl/api/export.csv'))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) {
+        throw Exception('HTTP ${res.statusCode}');
+      }
+
+      final now = DateTime.now();
+      final stamp =
+          '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
+      final fileName = 'vaccine_coldchain_$stamp.csv';
+
+      // Save locally into app documents/cache and open Android Save/Share sheet
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/$fileName');
+      await file.writeAsBytes(res.bodyBytes);
+
+      // Also attempt direct copy into Android Downloads folder when permitted
+      String savedNote = 'Saved $fileName';
+      try {
+        final dlDir = Directory('/storage/emulated/0/Download');
+        if (await dlDir.exists()) {
+          final dlFile = File('${dlDir.path}/$fileName');
+          await dlFile.writeAsBytes(res.bodyBytes);
+          savedNote = 'Saved to Downloads/$fileName';
+        }
+      } catch (_) {}
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(savedNote), duration: const Duration(seconds: 3)),
+      );
+
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'text/csv')],
+        subject: 'Vaccine Cold-Chain Log ($stamp)',
+        text: 'Vaccine cold-chain telemetry CSV export',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('CSV download failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingCsv = false);
+    }
+  }
+
+  void _clearLogs() {
+    final logs = ((_state?['logs'] as List?) ?? []).map((e) => e.toString());
+    setState(() {
+      _clearedLogs.addAll(logs);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Event log cleared'),
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   Color _statusColor(String status) {
@@ -179,6 +250,17 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Download CSV to phone',
+            onPressed: _downloadingCsv ? null : _downloadCsvLocal,
+            icon: _downloadingCsv
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.download_rounded),
+          ),
+          IconButton(
             tooltip: 'Refresh now',
             onPressed: _fetchState,
             icon: const Icon(Icons.refresh),
@@ -189,7 +271,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
         index: _tabIndex,
         children: [
           _buildLiveTab(online, age),
-          _buildEventsTab(),
+          _buildEventsTab(online),
           _buildSettingsTab(),
         ],
       ),
@@ -207,7 +289,68 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
     );
   }
 
+  Widget _buildOfflinePrompt(int age) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFFEF4444).withOpacity(0.15),
+                  ),
+                  child: const Icon(
+                    Icons.power_settings_new_rounded,
+                    size: 44,
+                    color: Color(0xFFEF4444),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'Target Device Offline',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  _error != null
+                      ? 'Unable to reach Google Cloud ($_error). Check your phone internet connection.'
+                      : 'Please turn on your Portenta H7 gateway and Nicla Sense ME sensor node, and ensure the gateway has Wi-Fi/4G connectivity.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14, color: Color(0xFF94A3B8), height: 1.45),
+                ),
+                if (age >= 30) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Last signal received ${age}s ago',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  ),
+                ],
+                const SizedBox(height: 22),
+                FilledButton.icon(
+                  onPressed: _fetchState,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Check Connection'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLiveTab(bool online, int age) {
+    // When gateway is offline, show NO stale sensor data
+    if (!online) {
+      return _buildOfflinePrompt(age);
+    }
+
     final kits = (_state?['kits'] as List?) ?? [];
     final roomC = (_state?['room_c'] as num?)?.toDouble() ?? 0.0;
     final roomH = (_state?['room_h'] as num?)?.toDouble() ?? 0.0;
@@ -222,7 +365,10 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
         .map((e) => (e as num).toDouble())
         .toList();
 
-    final lidStatus = distMm < 0 ? 'NO TOF' : (distMm > 120 ? 'OPEN' : 'CLOSED');
+    // ToF logic: permanently LID OPEN when connected; LID CLOSED only when object is within 120 mm
+    final bool lidClosed = distMm >= 0 && distMm <= 120;
+    final String lidStatus = lidClosed ? 'CLOSED' : 'OPEN';
+    final String lidRangeText = distMm >= 0 ? '$distMm mm' : 'Clear (Open)';
 
     return RefreshIndicator(
       onRefresh: _fetchState,
@@ -230,11 +376,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
           Text(
-            _error != null
-                ? 'Offline: $_error'
-                : (age >= 0
-                    ? 'Synced ${age}s ago · Uptime ${_state?['up_s'] ?? 0}s · Mumbai Cloud Run'
-                    : 'Waiting for first gateway push...'),
+            'Synced ${age}s ago · Uptime ${_state?['up_s'] ?? 0}s · Mumbai Cloud Run',
             style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
           ),
           const SizedBox(height: 12),
@@ -272,24 +414,76 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
           // Vaccine Kit Cards
           if (kits.isEmpty)
             const Card(
+              margin: EdgeInsets.only(bottom: 14),
               child: Padding(
                 padding: EdgeInsets.all(18),
-                child: Text(
-                  'Waiting for VKxx BLE beacons from Nicla Sense ME...',
-                  style: TextStyle(color: Color(0xFF94A3B8)),
+                child: Row(
+                  children: [
+                    Icon(Icons.bluetooth_searching, color: Color(0xFF94A3B8)),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Gateway online — turn on your Nicla Sense ME vaccine sensor node to begin streaming.',
+                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             )
           else
             ...kits.map((raw) {
               final k = raw as Map<String, dynamic>;
+              final status = k['status']?.toString() ?? 'OFFLINE';
+
+              // If this specific Nicla node is offline, hide its stale numbers
+              if (status == 'OFFLINE') {
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${k['id']} · ${k['mac']}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF94A3B8),
+                              ),
+                            ),
+                            _pill('OFFLINE', _statusColor('OFFLINE')),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        const Row(
+                          children: [
+                            Icon(Icons.sensors_off, color: Color(0xFFEF4444), size: 22),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Sensor node offline. Please turn on the Nicla Sense ME or move it within BLE range.',
+                                style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
               final tempC = (k['temp_c'] as num?)?.toDouble() ?? 0.0;
               final hum = (k['hum'] as num?)?.toInt() ?? 0;
               final press = (k['press'] as num?)?.toInt() ?? 0;
               final rssi = (k['rssi'] as num?)?.toInt() ?? 0;
               final ageS = (k['age_s'] as num?)?.toInt() ?? 0;
               final tamper = (k['tamper'] as bool?) ?? false;
-              final status = online ? (k['status']?.toString() ?? 'OFFLINE') : 'OFFLINE';
               final deltaT = tempC - roomC;
 
               return Card(
@@ -389,10 +583,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
                           color: Color(0xFF94A3B8),
                         ),
                       ),
-                      _pill(
-                        lidStatus == 'NO TOF' ? 'NO TOF' : 'LID $lidStatus',
-                        _statusColor(lidStatus),
-                      ),
+                      _pill('LID $lidStatus', _statusColor(lidStatus)),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -406,7 +597,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      Expanded(child: _kpi('Lid Range (ToF)', distMm >= 0 ? '$distMm mm' : 'N/A')),
+                      Expanded(child: _kpi('Lid Range (ToF)', lidRangeText)),
                       const SizedBox(width: 8),
                       Expanded(child: _kpi('Safe Window', '2.0–${maxSafe.toStringAsFixed(1)} °C')),
                     ],
@@ -470,8 +661,15 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
     );
   }
 
-  Widget _buildEventsTab() {
-    final logs = ((_state?['logs'] as List?) ?? []).reversed.toList();
+  Widget _buildEventsTab(bool online) {
+    final rawLogs = online ? ((_state?['logs'] as List?) ?? []) : [];
+    final visibleLogs = rawLogs
+        .map((e) => e.toString())
+        .where((e) => !_clearedLogs.contains(e))
+        .toList()
+        .reversed
+        .toList();
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -492,22 +690,30 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
                         color: Color(0xFF94A3B8),
                       ),
                     ),
-                    Text(
-                      _state?['server_rx_iso']?.toString() ?? '--',
-                      style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                    TextButton.icon(
+                      onPressed: visibleLogs.isEmpty ? null : _clearLogs,
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      label: const Text('Clear Log', style: TextStyle(fontSize: 12)),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                if (logs.isEmpty)
-                  const Text('No events recorded yet.',
-                      style: TextStyle(color: Color(0xFF94A3B8)))
+                const SizedBox(height: 8),
+                if (!online)
+                  const Text(
+                    'Device offline — turn on your Portenta H7 to view live events.',
+                    style: TextStyle(color: Color(0xFF94A3B8)),
+                  )
+                else if (visibleLogs.isEmpty)
+                  const Text(
+                    'No events recorded yet.',
+                    style: TextStyle(color: Color(0xFF94A3B8)),
+                  )
                 else
-                  ...logs.map(
+                  ...visibleLogs.map(
                     (e) => Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text(
-                        e.toString(),
+                        e,
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 13,
@@ -528,6 +734,39 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Card(
+          margin: const EdgeInsets.only(bottom: 14),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'LOCAL DATA EXPORT',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF94A3B8),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Download the full cold-chain temperature & tamper history as a .csv file directly to your phone.',
+                  style: TextStyle(fontSize: 13, color: Color(0xFFCBD5E1)),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _downloadingCsv ? null : _downloadCsvLocal,
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(_downloadingCsv ? 'Downloading CSV...' : 'Download CSV to Phone'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -554,7 +793,7 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton(
+                  child: OutlinedButton(
                     onPressed: () {
                       final cleaned = _urlCtrl.text.trim().replaceAll(RegExp(r'/$'), '');
                       if (cleaned.startsWith('http')) {
@@ -583,11 +822,6 @@ class _TelemetryHomePageState extends State<TelemetryHomePage> {
                     setState(() => _pollMs = v.round());
                     _startPolling();
                   },
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'CSV Export URL:\n$_baseUrl/api/export.csv',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                 ),
               ],
             ),
@@ -698,7 +932,6 @@ class _ThermalChartPainter extends CustomPainter {
     double yFor(double v) => 10 + plotH * (1.0 - (v - minV) / span);
     double xFor(int i, int n) => leftPad + (i / (n - 1)) * plotW;
 
-    // Safe band (2.0 C to maxSafeC)
     final yMax = yFor(maxSafeC);
     final yMin = yFor(2.0);
     canvas.drawRect(
@@ -706,7 +939,6 @@ class _ThermalChartPainter extends CustomPainter {
       Paint()..color = const Color(0xFF2DD4BF).withOpacity(0.14),
     );
 
-    // Room ambient line
     if (roomHist.length >= 2) {
       final pRoom = Path();
       for (int i = 0; i < roomHist.length; i++) {
@@ -723,7 +955,6 @@ class _ThermalChartPainter extends CustomPainter {
       );
     }
 
-    // Vaccine box line
     final pKit = Path();
     for (int i = 0; i < kitHist.length; i++) {
       final x = xFor(i, kitHist.length);
@@ -738,7 +969,6 @@ class _ThermalChartPainter extends CustomPainter {
         ..style = PaintingStyle.stroke,
     );
 
-    // Y-axis min/max labels
     for (final entry in [
       (maxV.toStringAsFixed(0), 6.0),
       (minV.toStringAsFixed(0), size.height - 18.0),
