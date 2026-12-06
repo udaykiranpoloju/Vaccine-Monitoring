@@ -1,0 +1,33 @@
+# Secrets & Credentials (NEVER COMMIT)
+.env
+backend/.env
+*.env
+*firebase-adminsdk*.json
+*serviceAccount*.json
+backend/*.json
+*.jks
+*.keystore
+android/key.properties
+
+# Local Databases
+*.db
+*.sqlite
+*.sqlite3
+backend/vaxtrack.db
+
+# Python / Backend
+backend/venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Flutter / Build Artifacts
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+*.zip
+.idea/
+.vscode/
